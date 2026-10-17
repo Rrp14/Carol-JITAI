@@ -1,0 +1,39 @@
+audio:
+  sample_rate: 16000
+  input_device: default
+  output_device: default
+
+conversation:
+  wake_word: "hey jarvis"
+  wake_threshold: 0.45
+  wake_stt_fallback: false
+  wake_timeout_minutes: 15
+  max_retries: 2
+  memory_turns: 5
+
+llm:
+  # OpenAI-compatible endpoint; Ollama example: http://localhost:11434/v1
+  base_url: http://localhost:11434/v1
+  model: qwen2.5:1.5b
+  api_key_env: JITAI_LLM_API_KEY
+  connect_timeout_seconds: 5
+  first_token_timeout_seconds: 45  # accommodates first local model load
+  inter_token_timeout_seconds: 10
+
+speech:
+  # Keep adapters swappable until the target device/voice is evaluated.
+  stt_provider: whisper
+  whisper_model: small.en
+  whisper_model_root: models/whisper
+  end_silence_seconds: 0.7
+  stt_model: models/moonshine/download.moonshine.ai/model/tiny-streaming-en/quantized_26_08_21
+  wake_model: models/wake
+  stt_update_interval_seconds: 0.2
+  tts_provider: moonshine
+  tts_voice: kokoro_af_heart
+  tts_speed: 0.95
+  echo_guard_seconds: 1.2
+  tts_model: models/moonshine
+
+storage:
+  sqlite_path: data/jitai.sqlite3
