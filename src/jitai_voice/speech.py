@@ -67,6 +67,127 @@ class Microphone:
             self.audio.terminate()
 
 
+class _SilentOutputKeepAlive:
+    """Keep WASAPI loopback callbacks flowing while the output is otherwise idle."""
+
+    def __init__(self, device: int | None) -> None:
+        import pyaudiowpatch as pyaudio_wasapi
+
+        self.pyaudio = pyaudio_wasapi
+        self.audio = pyaudio_wasapi.PyAudio()
+        if device is None:
+            info = dict(self.audio.get_default_output_device_info())
+            self.device = int(info["index"])
+        else:
+            info = dict(self.audio.get_device_info_by_index(device))
+            self.device = device
+        self.channels = max(1, min(2, int(info.get("maxOutputChannels") or 1)))
+        self.rate = int(info.get("defaultSampleRate") or 48_000)
+        self.stream = None
+
+    def start(self) -> None:
+        def callback(_input, frame_count: int, _time_info, _status):
+            silence = bytes(frame_count * self.channels * 2)
+            return silence, self.pyaudio.paContinue
+
+        try:
+            self.stream = self.audio.open(
+                format=self.pyaudio.paInt16,
+                channels=self.channels,
+                rate=self.rate,
+                output=True,
+                output_device_index=self.device,
+                frames_per_buffer=max(1, self.rate // 10),
+                stream_callback=callback,
+            )
+        except Exception:
+            self.audio.terminate()
+            raise
+
+    def close(self) -> None:
+        try:
+            if self.stream is not None:
+                self.stream.stop_stream()
+                self.stream.close()
+        finally:
+            self.audio.terminate()
+
+
+class EchoCancelledMicrophone:
+    """Windows full-duplex capture with WebRTC AEC before wake/STT."""
+
+    def __init__(self, device: int | None = None,
+                 reference_device: int | None = None,
+                 stream_delay_ms: int = 50) -> None:
+        self.device = device
+        self.reference_device = reference_device
+        self.stream_delay_ms = stream_delay_ms
+
+    async def frames(self) -> AsyncIterator[np.ndarray]:
+        # Echoff aligns WASAPI loopback and microphone clocks, then runs WebRTC
+        # AEC3. Keep its callback tiny; resampling and agent work stay here.
+        from echoff import AecCapture, AecConfig
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=100)
+
+        def enqueue(samples: np.ndarray) -> None:
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            queue.put_nowait(samples)
+
+        def on_frame(frame) -> None:
+            samples = np.asarray(frame.microphone_clean, dtype=np.float32)
+            try:
+                loop.call_soon_threadsafe(enqueue, samples)
+            except RuntimeError:
+                # Event loop has already shut down during application exit.
+                pass
+
+        capture = AecCapture(
+            AecConfig(stream_delay_ms=self.stream_delay_ms),
+            on_frame=on_frame,
+            reference_device=(None if self.reference_device is None
+                              else str(self.reference_device)),
+            microphone_device=(None if self.device is None else str(self.device)),
+        )
+        history = np.zeros(32, dtype=np.float32)
+        taps = np.sinc((np.arange(33) - 16) / 3) * np.hamming(33)
+        resample_filter = (taps / taps.sum()).astype(np.float32)
+        keepalive = None
+        try:
+            keepalive = _SilentOutputKeepAlive(self.reference_device)
+            # WASAPI loopback can stop invoking callbacks when there is no
+            # rendered audio. A silent shared-mode stream keeps a real clocked
+            # reference alive so AEC can continue pairing mic frames at idle.
+            await asyncio.to_thread(keepalive.start)
+            await asyncio.to_thread(capture.start)
+            print("[AEC: WebRTC AEC3 capture active]", flush=True)
+            while True:
+                samples = await queue.get()
+                extended = np.concatenate((history, samples))
+                filtered = np.convolve(extended, resample_filter, mode="valid")
+                history = extended[-32:]
+                yield filtered[::3]
+                capture.raise_if_failed()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[AEC capture unavailable: {exc}; falling back to raw microphone]",
+                  flush=True)
+            async for frame in Microphone(self.device, 48_000).frames():
+                yield frame
+        finally:
+            try:
+                await asyncio.to_thread(capture.stop)
+            finally:
+                if keepalive is not None:
+                    await asyncio.to_thread(keepalive.close)
+
+
 class WakeDetector:
     """Dedicated acoustic Hey Jarvis detector, independent of STT spelling."""
 

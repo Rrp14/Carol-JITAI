@@ -2,6 +2,8 @@ audio:
   sample_rate: 16000
   input_device: default
   output_device: default
+  aec_enabled: true  # set false to use the original raw microphone path
+  aec_delay_ms: 50
 
 conversation:
   wake_word: "hey jarvis"

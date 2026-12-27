@@ -17,6 +17,7 @@ dependencies = [
   "webrtcvad-wheels>=2.0.14.post1",
   "ddgs>=9.16.0",
   "tzdata>=2026.5",
+  "echoff>=0.3.0,<0.4.0",
 ]
 
 [project.scripts]

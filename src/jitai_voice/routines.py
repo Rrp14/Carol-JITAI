@@ -156,7 +156,11 @@ class RoutineStore:
                 new = self.state(); new['guided'] = state['guided'][1:]; self.save_state(new)
                 return 'Saved routine. ' + self.next_question(new)
             return result
-        if text in {'list my routine', 'list routines', 'show my timetable', 'my daily schedule'}:
+        if (text in {
+                'list my routine', 'list routines', 'show my timetable', 'my daily schedule',
+                'show me my schedule', 'show my schedule', 'list my schedule', 'list my routines',
+                'what is my schedule', "what's my schedule", 'check my schedule',
+            } or re.fullmatch(r'(?:show|list|check) (?:me )?(?:my )?(?:daily )?(?:schedule|routine|timetable)', text)):
             return self.listing()
         match = re.fullmatch(r'(?:delete|remove) routine (\d+)', text)
         if match:

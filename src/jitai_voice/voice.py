@@ -22,7 +22,8 @@ from .manager import AgentManager
 from .profile import ProfileStore
 from .settings import Settings
 from .speech_text import speech_text
-from .speech import Microphone, MoonshineRecognizer, MoonshineSpeaker, WakeDetector, WhisperRecognizer
+from .speech import (EchoCancelledMicrophone, Microphone, MoonshineRecognizer,
+                     MoonshineSpeaker, WakeDetector, WhisperRecognizer)
 
 WAKE_PATTERN = re.compile(r"\b(?:hey|hair|hi|hay)[,\s]+(?:jarvis|jervis|jarvish|jarith|jaramis)\b|\bjarvis\b", re.I)
 
@@ -68,7 +69,10 @@ class VoiceRuntime:
         speech = raw["speech"]
         self.speech_settings = speech
         self.input_device = device_index(audio.get("input_device"))
+        self.output_device = device_index(audio.get("output_device"))
         self.capture_rate = int(audio.get("sample_rate", 16000))
+        self.aec_enabled = bool(audio.get("aec_enabled", True))
+        self.aec_delay_ms = int(audio.get("aec_delay_ms", 50))
         self.wake_phrase = conversation.get("wake_word", "hey jarvis").casefold()
         self.wake_stt_fallback = bool(conversation.get("wake_stt_fallback", False))
         self.idle_seconds = float(conversation.get("wake_timeout_minutes", 15)) * 60
@@ -360,6 +364,12 @@ class VoiceRuntime:
         except Exception as exc:
             print(f"[conversation error: {exc}]", flush=True)
             self.queue_speech("Sorry, something went wrong. Please try again.")
+        finally:
+            # The previous worker can wake while the model task is still
+            # unwinding. Recheck here so queued turns cannot get stranded.
+            if (self.pending_turns and not self.tts_active and
+                    (self.pending_turn_worker is None or self.pending_turn_worker.done())):
+                self.pending_turn_worker = asyncio.create_task(self._start_queued_turn())
 
     def on_speech_start(self) -> None:
         self.last_activity = time.monotonic()
@@ -393,6 +403,9 @@ class VoiceRuntime:
             if not text:
                 print("[wake utterance completed; awaiting request]", flush=True)
                 return
+        if text.casefold().strip(" ,.!?") in {"you", "uh", "um", "the", "a", "and"}:
+            print("[low-information transcript ignored]", flush=True)
+            return
         if not text:
             if self.active:
                 self.retries += 1
@@ -411,6 +424,13 @@ class VoiceRuntime:
                 len(echo_key(text)) >= 5 and
                 echo_key(text) in echo_key(self.last_spoken_text)):
             print("[echo ignored]", flush=True)
+            return
+        if ((self.tts_active or time.monotonic() - self.last_tts_end < 10.0) and
+                len(echo_key(text)) <= 4 and
+                text.casefold().strip(" .!?") not in {
+                    "yes", "no", "stop", "repeat", "ok", "okay", "hi", "hey", "yeah",
+                }):
+            print("[short post-playback transcript ignored]", flush=True)
             return
         self.last_activity = time.monotonic()
         print(f"You: {text}", flush=True)
@@ -499,7 +519,12 @@ class VoiceRuntime:
         retry_delay = 1
         try:
             while True:
-                microphone = Microphone(self.input_device, self.capture_rate)
+                if self.aec_enabled:
+                    microphone = EchoCancelledMicrophone(
+                        self.input_device, self.output_device, self.aec_delay_ms,
+                    )
+                else:
+                    microphone = Microphone(self.input_device, self.capture_rate)
                 frames = microphone.frames()
                 try:
                     while True:
@@ -516,10 +541,15 @@ class VoiceRuntime:
                             self.echo_guard_until = now + self.echo_guard_seconds
                         wake_detected = self.wake.accept(frame)
                         self.wake_preroll.append(frame.copy())
-                        if wake_detected and (not self.active or speaking or self.manager.mode == 'dnd'):
+                        agent_busy = self.agent_task is not None and not self.agent_task.done()
+                        if wake_detected and (
+                                not self.active or speaking or agent_busy or self.manager.mode == 'dnd'):
                             if speaking:
                                 self.interrupt()
                                 print("[wake barge-in]", flush=True)
+                            elif agent_busy:
+                                self.interrupt()
+                                print("[wake barge-in; cancelling model turn]", flush=True)
                             self.active = True
                             self.pending_wake_utterance = True
                             self.last_activity = now
