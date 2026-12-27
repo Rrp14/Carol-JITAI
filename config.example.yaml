@@ -13,7 +13,7 @@ conversation:
 
 llm:
   # OpenAI-compatible endpoint; Ollama example: http://localhost:11434/v1
-  base_url: http://localhost:11434/v1
+  base_url: http://127.0.0.1:11434/v1
   model: qwen2.5:1.5b
   api_key_env: JITAI_LLM_API_KEY
   connect_timeout_seconds: 5
@@ -25,6 +25,7 @@ speech:
   stt_provider: whisper
   whisper_model: small.en
   whisper_model_root: models/whisper
+  whisper_beam_size: 2  # retain accuracy; 1 is an optional faster decoding trial
   end_silence_seconds: 0.7
   stt_model: models/moonshine/download.moonshine.ai/model/tiny-streaming-en/quantized_26_08_21
   wake_model: models/wake
@@ -32,7 +33,7 @@ speech:
   tts_provider: moonshine
   tts_voice: kokoro_af_heart
   tts_speed: 0.95
-  echo_guard_seconds: 1.2
+  echo_guard_seconds: 0.25
   tts_model: models/moonshine
 
 storage:

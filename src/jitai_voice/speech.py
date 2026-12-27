@@ -108,7 +108,8 @@ class WhisperRecognizer:
     """Segment live speech with WebRTC VAD, then decode each utterance on CPU."""
 
     def __init__(self, model_name: str = "small.en", model_root: str | Path = "models/whisper",
-                 silence_seconds: float = 0.7) -> None:
+                 silence_seconds: float = 0.7, beam_size: int = 2) -> None:
+        self.beam_size = beam_size
         self.model = WhisperModel(
             model_name, device="cpu", compute_type="int8", cpu_threads=4,
             download_root=str(model_root), local_files_only=True,
@@ -174,8 +175,8 @@ class WhisperRecognizer:
 
     def transcribe(self, audio: np.ndarray) -> str:
         segments, _ = self.model.transcribe(
-            audio, language="en", beam_size=2, condition_on_previous_text=False,
-            vad_filter=False,
+            audio, language="en", beam_size=self.beam_size, condition_on_previous_text=False,
+            vad_filter=False, temperature=0.0,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()
 

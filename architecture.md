@@ -1,5 +1,13 @@
 # Voice Agent — Architecture (v4)
 
+> Phase 2 implementation update (2026-10-17): SQLite-backed tasks, timers,
+> alarms, and an optional user profile are connected to voice and text agents.
+> Common organizer requests confirm the stored result. Alarms take priority
+> over an ongoing answer, including after restart. Spoken text expands clock
+> times and selected abbreviations before synthesis. The lower sections retain
+> the original plan; Sections 3.6, 4.6, and 5.10 define the current profile
+> and routine design for later phases.
+>
 > Phase 1 implementation update (2026-10-17): live speech now uses Faster-Whisper
 > Small English STT with WebRTC VAD utterance boundaries, openWakeWord's acoustic
 > `hey_jarvis` detector, and Moonshine TTS with `kokoro_af_heart`.
@@ -61,7 +69,7 @@
 ### 1.2 Stack
 
 | Component | Model / Tool | Location |
-|---|---|---|
+| --- | --- | --- |
 | Wake word | sherpa-onnx keyword spotter ("hey jarvis") | device |
 | VAD | Silero VAD | device |
 | STT | sherpa-onnx streaming zipformer-en-20M (int8) | device |
@@ -105,6 +113,7 @@ TTS_PLAYBACK ──(barge-in / stop word / end)──▶ ACTIVE_VAD
 **STT (streaming zipformer int8):** partial results shown in TUI; final transcript sent to LLM. Empty/gibberish/low-confidence → retry ask ("Could you repeat that?", max 2 retries).
 
 **LLM client:**
+
 - Builds request: system prompt (persona + tool schemas + rules) + episodic memory (5 turns) + current user text.
 - Streams tokens; sentence-splitter emits complete sentences to TTS immediately (latency hiding).
 - Parses tool-call JSON blocks mid-stream; on tool call: pause token stream, execute tool on-device, append result, resume.
@@ -122,7 +131,7 @@ TTS_PLAYBACK ──(barge-in / stop word / end)──▶ ACTIVE_VAD
 ### 2.4 Error recovery (both sides can ask to repeat)
 
 | Failure | Behavior |
-|---|---|
+| --- | --- |
 | STT empty/gibberish | "Sorry, I didn't catch that — repeat?" (max 2) |
 | STT mid-stream failure | drop partial, keep session, ask again |
 | LLM timeout/offline | local pre-recorded fallback line; retry backoff; TUI flag |
@@ -152,7 +161,7 @@ Tools are Python functions + JSON schemas. The LLM client injects schemas into t
 ### 3.2 Tools
 
 | # | Tool | Scenarios |
-|---|---|---|
+| --- | --- | --- |
 | 1 | `create_task(description)` | rambling user → LLM extracts concise description → verbal confirm with id |
 | 2 | `list_task()` | empty table → agent says "no tasks", never raw empty |
 | 3 | `update_task(task_id, new_desc)` | S1 fuzzy match via list → confirm → update; S2 direct id → validate exists; S3 ambiguous → read both, ask; S4 invalid id → clarify |
@@ -172,6 +181,7 @@ Tools are Python functions + JSON schemas. The LLM client injects schemas into t
 
 - Timer expiry: sound + TTS label; queued if mid-turn.
 - Alarm: sound + TTS, repeats every 30 s until "stop"/"dismiss" → `delete_alarm`.
+- Timed task reminder: sound + TTS once; persists until the scheduler can announce it. An older task with only a time in its description has no scheduled reminder until `set_task_reminder` is called.
 
 ### 3.4 Hardening (merged into Phase 2)
 
@@ -192,9 +202,29 @@ Tools are Python functions + JSON schemas. The LLM client injects schemas into t
 - search_web latency doesn't freeze VAD.
 - Duplicate task creation caught.
 
+### 3.6 User profile and first-run conversation (implemented)
+
+- `user_profile` is a single local SQLite record with optional `name` and `age`, an onboarding step, and update time. It is separate from rolling conversation memory, so the details survive pruning and restart.
+- If onboarding is unfinished, the agent asks for a preferred name at startup, then an optional age. Each question accepts `skip`. An unrelated question is handled normally; the interview can resume on a later start. No field is inferred from an unrelated transcript.
+- Explicit later changes such as "Call me Rahul" or "I'm 25 years old" replace the saved value. `get_user_profile` and `update_user_profile` expose the data to the LLM with schema validation. The prompt includes only fields the user supplied.
+- Age is optional context. It never implies a routine, health need, or permission. If a cloud LLM endpoint is configured, profile fields included in requests go to that endpoint; storage stays on-device.
+- The interview stays short. Daily schedules belong to a separate opt-in Phase 3 conversation.
+
+### 3.7 Spoken text and tool truth (implemented)
+
+- Keep the display transcript unchanged. Before TTS, render `12:30 AM` as natural words and spell selected initialisms such as `BSE` and `NSE`. This presentation transform does not change stored task or alarm text.
+- Hold a partial LLM stream ending in a decimal point until the next token, so a price such as `2,585.54` is not split into two spoken sentences.
+- Confirm an organizer action from the returned local tool result. An LLM statement alone is not evidence that an alarm, timer, or task exists.
+- A newly created task with an explicit time stores a one-time `due_at` reminder. Legacy task descriptions with a time remain checklist text until the user supplies a new reminder time; task listing states this explicitly. This is distinct from recurring Phase 3 schedule items.
+
 ---
 
 ## 4. Phase 3 — Agent Manager + Modes
+
+Implementation update (2026-10-23): `routines.py` now stores confirmed schedule items, guided setup drafts, and routine occurrences. Voice/text supervisors tick every ten seconds using deterministic rules, with DND/quiet-hours/availability gates, batched due-soon and bounded overdue task prompts. Wake occurrences create one alarm transactionally and support snoozing. Completion is user-reported; silence becomes unknown. Edits require confirmation and preserve past occurrences; removal disables future generation and cancels related alarms. Windows timezone data is a declared dependency. See the README for the exact supported speech grammar, acceptance checks, and limits. Older planned specifications below remain targets where they exceed that implementation.
+
+
+Implementation status (2026-10-22): first milestone implemented in `manager.py`: persistent Normal/DND state, durable task/timer backlog, bounded catch-up batches, stale-task reconciliation, voice wake recovery, and local mode tools. Existing alarms override DND. Backlog delivery is acknowledged at speech queue time, not after completed playback. Recurring schedules, guided setup, occurrence logs, overdue follow-up caps, and configurable alarm importance remain planned; Phase 3 is not yet complete.
 
 ### 4.1 Supervisor
 
@@ -213,7 +243,7 @@ event detectors (due_soon | past_due | timer_expired | alarm_fired | missed_whil
 ### 4.2 Modes
 
 | Mode | Behavior |
-|---|---|
+| --- | --- |
 | **Normal** | fully proactive: past-due prompts, reminders, timer/alarm announcements fire automatically |
 | **DND** | zero proactive LLM speech; events → silent backlog; LLM runs only on wake word; first post-wake turn includes backlog catch-up |
 
@@ -237,6 +267,27 @@ Max 2 past-due prompts per task without response; `min_prompt_gap` 2 min; one pr
 - Restart → `orphan_check` replays missed events.
 - Concurrent user turn + timer expiry → queue order respected.
 
+### 4.6 Timetable and essential routine creation (planned)
+
+Two entry paths share one data model:
+
+1. **Explicit plan:** user says "I work from 9 to 5 on weekdays" or edits a time directly. The assistant parses it into a proposed schedule item, reads back the time, days, timezone, and reminder behavior, then saves only after confirmation. Ambiguous AM/PM, overlapping work blocks, and unsupported dates require clarification.
+2. **Guided setup:** with the user's agreement, ask one question at a time for usual wake time and days, then optional brushing, breakfast, lunch, dinner, work/study blocks, and bedtime. Offer "skip" for every item and a final spoken summary before enabling reminders. A default time can be suggested but is never silently saved.
+
+Store explicit plans as `schedule_items` with local start/end times, day-of-week set, IANA timezone, effective dates, optional grace period, reminder policy, and source=`user`. Store each day's realization in `routine_occurrences` with a unique `(schedule_item_id, local_date)` key and status `planned | reminded | confirmed | skipped | unknown`. Timezone and daylight-saving changes are resolved when generating an occurrence; a work or sleep block may cross midnight. A one-off task remains a task; a repeating routine remains a schedule item. Do not create many one-shot alarms for a recurring plan.
+
+**Wake-up example:** after the user confirms a 7:00 AM wake routine and enables sound, Phase 3 schedules a daily wake alert through the alarm channel. After the user-defined grace period, it may ask "Are you up? What time did you wake up?" at most once if the user is available. A stated time is stored as the reported wake time; a bare "yes" confirms waking but leaves the exact time unknown. "Not yet" offers a snooze; silence leaves status `unknown`. Ringing an alarm is never proof that the user woke up. Brushing and meal check-ins follow the same event model, but are silent by default until individually enabled.
+
+The supervisor generates each occurrence once and uses the event priority queue. User-enabled wake alarms override DND; ordinary routine nudges obey DND, quiet hours, and a per-item cooldown. On restart, it reconciles missed occurrences without blasting stale prompts. User edits affect future occurrences; historical events stay intact for learning. Phase 3 provides deterministic reminder rules before any adaptive policy is enabled.
+
+### 4.7 Phase 3 acceptance checks for routines (planned)
+
+- Guided setup can skip every item, correct a mistaken time, and review the plan before saving.
+- A weekday wake alert fires once on schedule after restart; weekend rules and cross-midnight blocks remain correct.
+- A wake check-in records `confirmed` only after the user's answer. No answer remains `unknown`.
+- DND and quiet hours suppress ordinary meal/brushing prompts; enabled wake alarms follow their override setting.
+- Editing a recurring item does not duplicate today's occurrence or erase previous history.
+
 ---
 
 ## 5. Phase 4 — jitai-engine (JITAI Adaptive Intervention)
@@ -246,7 +297,7 @@ Max 2 past-due prompts per task without response; `min_prompt_gap` 2 min; one pr
 ### 5.1 Mapping
 
 | JITAI component | Engine instance |
-|---|---|
+| --- | --- |
 | Distal outcome | long-term routine adherence (brushing, bathing, meals, tasks) |
 | Proximal outcome | did user act within 15–30 min of intervention? |
 | Decision points | 5-min tick around learned habit windows + agent_manager events |
@@ -281,7 +332,7 @@ Max 2 past-due prompts per task without response; `min_prompt_gap` 2 min; one pr
 ### 5.3 Action space A
 
 | a | Meaning |
-|---|---|
+| --- | --- |
 | 0 | nothing (first-class default) |
 | 1 | soft nudge |
 | 2 | firm reminder w/ consequence framing |
@@ -310,22 +361,22 @@ LLM **phrases**; engine **decides**. LLM never invents timing/intensity.
 4. Compliance tracking: high compliance + low variance → phase out reminders (engine learns silence); low compliance → escalate options over time.
 5. Speech-extracted preferences ("always shower after gym", "no lunch reminders Sunday") → `user_preferences`, **veto power** over the bandit.
 
-### 5.6 Bootstrap (schedule creation: brushing, bathing, meals)
+### 5.6 Bootstrap (learning from the approved timetable)
 
-1. **Onboarding interview:** engine asks LLM to interview user → seeds `habit_windows`.
-2. **Week 1 inference mode:** no nudges; engine observes and corrects priors.
-3. **Confirmation loop:** inferred time drifts >30 min → `a=5` proposal: "You've been eating around 9:15 — update schedule?" → yes = table update.
+1. **Phase 3 setup:** the user confirms optional routine times and reminder behavior; the manager creates `schedule_items`. Phase 4 does not create a schedule from inferred habits.
+2. **Observation period:** the engine reads `routine_occurrences` and confirmed responses under Phase 3's deterministic rules. Missing replies stay `unknown`.
+3. **Confirmation loop:** if reported times repeatedly drift from a planned time, the engine may propose a change within burden limits. It updates the schedule only after the user confirms.
 
 ### 5.7 Hard rules (override bandit always)
 
 | Rule | Constraint |
-|---|---|
+| --- | --- |
 | R1 availability | unrelated conversation → a=0 (except past-due escalation) |
 | R2 DND | a=0 for habit nudges; important alarms only |
 | R3 burden cap | ≤3 interventions/h, ≤1/habit/window, 20-min cooldown after "stop" |
 | R4 user vetoes | permanent suppression of named habit |
-| R5 ceiling | habits never exceed a=2 |
-| R6 exploration | first 14 days: 20% forced exploration |
+| R5 ceiling | automatic habit nudges never exceed a=2; check-ins and schedule changes need the user's enabled policy or confirmation |
+| R6 exploration | no exploration during observation-only days; later sample only user-enabled actions within burden limits |
 | R7 explainability | every intervention logged: S_t, β̃ sample, π_t, action, later reward — TUI "JITAI" panel shows *why* |
 | R8 quiet hours | no habit interventions 22:00–06:00 |
 
@@ -344,6 +395,7 @@ Phases 1–3 flows unchanged; engine owns proactive timing/intensity. Runs fully
 **Build:** W1 event log + state builder + TUI (observe-only) → W2 habit learner + onboarding → W3 bandit in **shadow mode** (logs decisions, acts on nothing) → W4 enable a=1 for one habit → W5 full space + nightly updates → W6 evaluation vs rule-based baseline.
 
 **Tests:**
+
 1. Shadow mode: logged π vs action distribution sane; no speech emitted.
 2. Onboarding → seeded windows; week-1 inference corrects drift.
 3. Drift >30 min → a=5 proposal; "yes" updates table.
@@ -355,6 +407,12 @@ Phases 1–3 flows unchanged; engine owns proactive timing/intensity. Runs fully
 9. Cold start: first 3 days zero interventions.
 10. Bandit survives LLM outage (falls back to a=0 + local phrasing or silence).
 
+### 5.10 Timetable as JITAI input, not an automatic command (planned)
+
+Phase 4 reads the user-approved schedule and Phase 3 occurrence log. Its state adds time until the next planned window, recent reported completions, uncertainty when no answer was given, the user's reminder preference, and current availability. It chooses whether to make an optional check-in inside an allowed window; it cannot move a work block, create a daily alarm, or intensify a reminder without the user's approval. The LLM may phrase a chosen check-in but cannot choose timing or assert that an activity happened.
+
+Use the first days to collect baseline observations under Phase 3's fixed rules. Do not run forced exploration while the engine is observation-only. Later exploration applies only among actions the user enabled and within burden limits. Treat `unknown` separately from `skipped` and `confirmed`; otherwise sparse voice replies would teach the policy the wrong lesson. Evaluate against the deterministic Phase 3 baseline using confirmed outcomes, prompt burden, dismissals, and user edits, not only acceptance rate. A user preference or quiet-hours rule always overrides the learned policy.
+
 ---
 
 ## 6. Data Layer (SQLite)
@@ -365,7 +423,16 @@ timertable(timer_id INTEGER PK, label TEXT, fire_ts TEXT, created_ts TEXT)
 alarmtable(alarm_id INTEGER PK, label TEXT, time_hhmm TEXT, important INTEGER, created_ts TEXT)
 episodic_memory(turn_id INTEGER PK, role TEXT, content TEXT, ts TEXT)          -- rolling 5
 memory_state(key TEXT PK, value TEXT)                                          -- parked response + expiry counter
+user_profile(id INTEGER PK CHECK(id=1), name TEXT, age INTEGER, occupation TEXT,
+             onboarding_step TEXT, updated_at TEXT)                           -- Phase 2, implemented
 mode_state(mode TEXT, updated_ts TEXT)
+schedule_items(id INTEGER PK, label TEXT, category TEXT, weekdays TEXT,
+               local_start TEXT, local_end TEXT, timezone TEXT,
+               effective_from TEXT, effective_until TEXT, grace_minutes INTEGER,
+               reminder_policy TEXT, source TEXT, enabled INTEGER)            -- Phase 3, planned
+routine_occurrences(id INTEGER PK, schedule_item_id INTEGER, local_date TEXT,
+                    planned_at TEXT, prompted_at TEXT, reported_at TEXT,
+                    status TEXT, UNIQUE(schedule_item_id, local_date))        -- Phase 3, planned
 habit_windows(habit_id INTEGER PK, name TEXT, window_start TEXT, window_end TEXT, compliance_7d REAL, variance REAL)
 habit_events(id INTEGER PK, habit_id INTEGER, ts TEXT)
 user_preferences(id INTEGER PK, rule TEXT, source TEXT, ts TEXT)
@@ -375,6 +442,8 @@ event_backlog(id INTEGER PK, event_type TEXT, payload TEXT, ts TEXT, delivered I
 ```
 
 ## 7. LLM Transport Contract
+
+Phase 2 implementation note (2026-10-21): clear organizer requests use deterministic local tools; ambiguous hyphenated times require clarification before writing. Only offered tools may execute model calls, and mutation confirmations come from tool results. Ordinary conversation streams at sentence/phrase boundaries; tool-bearing turns buffer model planning text. Token delivery uses an asyncio queue fed by the network reader. Short final transcript additions before speech begins can extend an unfinished question; explicit new commands replace it. The microphone remains gated during playback with wake-word interruption, so this is not full duplex AEC. Personalized calorie targets are not implemented; calorie questions use a conservative clarification/resource path to avoid unreliable arithmetic from the small model. Phase 2 is ready for manual acceptance, with the README checklist as the acceptance gate before Phase 3.
 
 - **Endpoint config:** `llm: { provider: openai|ollama, base_url, api_key_env, model: qwen-3b, timeout: {...} }`
 - **Request:** system prompt (persona, tool schemas, rules R1–R8 summary, mode) + episodic memory + tool results; `stream: true`.
@@ -397,7 +466,7 @@ jitai: { tick_seconds: 300, quiet_hours: [22, 6], dosage_decay_h: 3, exploration
 ## 9. Failure & Recovery Matrix (24/7)
 
 | Failure | Detection | Recovery |
-|---|---|---|
+| --- | --- | --- |
 | LLM unreachable | connect/first-token timeout | local pre-recorded fallback; exponential backoff; device features unaffected |
 | STT model crash | process exception | reinit model, log, continue |
 | Audio stream hang | watchdog (no frames N s) | restart audio capture |
