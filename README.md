@@ -27,6 +27,10 @@ The default setup installs these Phase 1 assets:
 
 Moonshine Tiny streaming STT is optional. To download it too, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_phase1.ps1 -IncludeMoonshineStt`. For a remote OpenAI-compatible LLM, pass `-SkipOllama` and set `llm.base_url`, `llm.model`, and any required `llm.api_key_env` in `config.yaml`. To pull a different Ollama model, pass `-OllamaModel 'model:tag'` and set the same value in `config.yaml`. Ollama manages its own model store; its files are not copied into this project's `models/` folder.
 
+The example config also enables an optional Groq fallback. The app tries the configured local LLM first and uses Groq when the local request cannot connect, times out, or returns a temporary server/resource error. It does not fail over on invalid requests, missing models, or authentication/configuration errors. After a local failure, it uses Groq for 60 seconds before probing the local endpoint again. Failover only happens before streamed content or tool-call data has begun, so partial output from two providers is never combined. Both providers receive the same conversation messages and JSON tool schemas. Groq requests omit Ollama's `think` option.
+
+Create a Groq API key in the Groq console and set it in the environment before starting the app. On Windows PowerShell, use `$env:GROQ_API_KEY = 'your-key'`; on Raspberry Pi OS/Linux, use `export GROQ_API_KEY='your-key'`. The key is read at app startup and is not stored in `config.yaml`. The model ID in `config.yaml` must be available to your Groq account. If the key is unset, local Ollama still works, and the terminal logs that the fallback key is missing if local inference fails. Groq sends request text and conversation context to its hosted API.
+
 If speech is garbled, run `uv run python scripts/record_microphone.py`, say "Hey Jarvis, what time is it?" during the five-second capture, and listen to `data/mic-check.wav`. The script prints audio levels, wake detection, and the transcript. The app exposes JSON tool schemas to the configured LLM endpoint.
 
 ## Run

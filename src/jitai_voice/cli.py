@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .agent import VoiceAgent
 from .builtin_tools import build_registry
-from .llm import OpenAICompatibleLLM
+from .llm import build_llm
 from .local_intent import is_alarm_dismissal
 from .memory import ConversationMemory
 from .organizer import OrganizerStore
@@ -23,8 +23,7 @@ async def run(config_path: str) -> None:
     organizer = OrganizerStore(settings.database)
     manager = AgentManager(organizer)
     profile = ProfileStore(settings.database)
-    llm = OpenAICompatibleLLM(settings.base_url, settings.model,
-                              settings.api_key, settings.response_timeout)
+    llm = build_llm(settings)
     agent = VoiceAgent(llm, memory, build_registry(organizer, profile),
                        on_sentence=lambda text: print(f"Jitai: {text}"), profile=profile)
     async def show_due_events() -> None:

@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from .llm import LLMUnavailable, OpenAICompatibleLLM
+from .llm import FallbackLLM, LLMUnavailable, OpenAICompatibleLLM
 from .local_intent import LocalIntent, local_intent, needs_organizer_tool
 from .memory import ConversationMemory
 from .profile import ProfileStore, explicit_profile_fields
@@ -233,7 +233,7 @@ def relevant_tool_schemas(schemas: list[dict], utterance: str, recent: list[dict
 
 
 class VoiceAgent:
-    def __init__(self, llm: OpenAICompatibleLLM, memory: ConversationMemory,
+    def __init__(self, llm: OpenAICompatibleLLM | FallbackLLM, memory: ConversationMemory,
                  tools: ToolRegistry | None = None,
                  on_sentence: Callable[[str], None] | None = None,
                  profile: ProfileStore | None = None) -> None:

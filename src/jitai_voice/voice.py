@@ -14,7 +14,7 @@ import yaml
 
 from .agent import VoiceAgent
 from .builtin_tools import build_registry, number_words
-from .llm import OpenAICompatibleLLM
+from .llm import build_llm
 from .local_intent import is_alarm_dismissal
 from .memory import ConversationMemory
 from .organizer import OrganizerStore
@@ -99,8 +99,7 @@ class VoiceRuntime:
         self.speech_epoch = 0
         self.speech_pending = 0
         self.agent = VoiceAgent(
-            OpenAICompatibleLLM(settings.base_url, settings.model,
-                                settings.api_key, settings.response_timeout),
+            build_llm(settings),
             self.memory, build_registry(self.organizer, self.profile),
             on_sentence=self.queue_speech, profile=self.profile,
         )

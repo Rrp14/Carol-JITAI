@@ -18,9 +18,17 @@ llm:
   base_url: http://127.0.0.1:11434/v1
   model: qwen2.5:1.5b
   api_key_env: JITAI_LLM_API_KEY
+  think: false  # Ollama option; fallback providers omit this field
   connect_timeout_seconds: 5
   first_token_timeout_seconds: 45  # accommodates first local model load
   inter_token_timeout_seconds: 10
+  fallback:
+    enabled: true
+    base_url: https://api.groq.com/openai/v1
+    model: openai/gpt-oss-20b
+    api_key_env: GROQ_API_KEY
+    timeout_seconds: 20
+    cooldown_seconds: 60
 
 speech:
   # Keep adapters swappable until the target device/voice is evaluated.
